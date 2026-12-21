@@ -133,6 +133,23 @@ client = MontyClient("/db/repo")  # use current working dir if no path given
 # ready to go
 ```
 
+To store BSON types such as `Decimal128`, install `montydb[bson]` and enable
+`use_bson` when creating the repository. PyMongo provides the `bson` module.
+Installing the separate `bson` package can cause import errors.
+
+```python
+from bson.decimal128 import Decimal128
+from montydb import MontyClient, set_storage
+
+set_storage("prices", storage="flatfile", use_bson=True)
+with MontyClient("prices") as client:
+    client.shop.items.insert_one({"price": Decimal128("12.50")})
+```
+
+The collection is still a JSON file (`prices/shop/items.json`). The price is
+stored as `{"$numberDecimal": "12.50"}` and reads back as a `Decimal128`.
+For a binary BSON dump, see `montydump` below.
+
 FlatFile config:
 
 ```ini
@@ -271,13 +288,16 @@ client = MontyClient("montydb:///db/repo")
   Creates a binary export from a MontyCollection instance.
   The BSON file could be loaded by `montyrestore` or `mongorestore`.
 
-  ```python
-  from montydb import open_repo, utils
-  
+  This example exports the collection from the flat-file example above.
+  Resolve both paths before entering `open_repo`, which changes the working directory.
 
-  with open_repo("foo/bar"):
-      utils.montydump("db", "col", "/data/dump.bson")
-  
+  ```python
+  import os
+  from montydb import open_repo, utils
+
+  dumpfile = os.path.abspath("items.bson")
+  with open_repo(os.path.abspath("prices")):
+      utils.montydump("shop", "items", dumpfile)
   ```
 
 * #### `MongoQueryRecorder`
