@@ -482,6 +482,8 @@ class FieldTree:
         self.root.children = list()
         self.handler = None
         self.changes = list()
+        # A write can conflict with another path even if its value is unchanged.
+        self._targets = set()
         self.restart()
 
     def restart(self):
@@ -513,6 +515,14 @@ class FieldTree:
                 if node not in self.previous:
                     continue
 
+                # Reject a write below an earlier target before the writer
+                # can skip an $unset or reject traversal through a scalar.
+                if (
+                    isinstance(self.handler, FieldTreeWriter)
+                    and node.full_path in self._targets
+                ):
+                    self._raise_conflict(f"{node.full_path}.{field}", node.full_path)
+
                 new_picked += self.handler.operate(node, field)
 
             self.picked = new_picked
@@ -530,6 +540,14 @@ class FieldTree:
         self.grow(fields)
         return self.picked
 
+    @staticmethod
+    def _raise_conflict(update, changed):
+        msg = (
+            f"Updating the path {update!r} would create a conflict "
+            f"at {changed!r}"
+        )
+        raise FieldWriteError(msg, code=40)
+
     def stage(self, value, evaluator=None):
         """Internal method, for staging the changes"""
         evaluator = evaluator or (lambda _, val: val)
@@ -538,13 +556,9 @@ class FieldTree:
 
         for node in staging:
             update = node.full_path
-            for changed in self.changes:
-                if is_conflict(update, changed):
-                    msg = (
-                        f"Updating the path {update!r} would create a conflict "
-                        f"at {changed!r}"
-                    )
-                    raise FieldWriteError(msg, code=40)
+            for target in self._targets:
+                if is_conflict(update, target):
+                    self._raise_conflict(update, target)
 
             new_value = evaluator(node, value)
 
@@ -553,6 +567,7 @@ class FieldTree:
                 node.value = new_value
                 updates.append(update)
 
+        self._targets.update(node.full_path for node in staging)
         self.changes += updates
 
     def fields_positioning(self, fieldwalker, array_filters=None):
