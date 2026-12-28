@@ -148,6 +148,36 @@ def test_update_positional_filtered_err_7(monty_update, mongo_update):
     # assert mongo_err.value.code == monty_err.value.code
 
 
+@pytest.mark.parametrize("selector", ["$[e]", "$[]"])
+def test_update_positional_siblings(monty_update, mongo_update, selector):
+    # Both writes must be applied to each selected element (#100).
+    docs = [{"a": [{"id": 1, "level": 5, "slots": [2]},
+                   {"id": 2, "level": 6, "slots": []}]}]
+    spec = {"$set": {f"a.{selector}.level": 10},
+            "$push": {f"a.{selector}.slots": {"$each": [1], "$position": 0}}}
+    filters = [{"e.id": 1}] if selector == "$[e]" else None
+
+    monty_c = monty_update(docs, spec, array_filters=filters)
+    mongo_c = mongo_update(docs, spec, array_filters=filters)
+
+    assert next(monty_c) == next(mongo_c)
+
+
+def test_update_positional_overlapping_filters(monty_update, mongo_update):
+    # Only the first element has a staged "stats" node before the second write.
+    docs = [{"a": [{"id": 1}, {"id": 2}]}]
+    spec = {"$set": {"a.$[e].stats.x": 1, "a.$[f].stats.y": 2}}
+    filters = [{"e.id": 1}, {"f.id": {"$gt": 0}}]
+
+    monty_c = monty_update(docs, spec, array_filters=filters)
+    mongo_c = mongo_update(docs, spec, array_filters=filters)
+
+    assert next(monty_c) == next(mongo_c) == {
+        "a": [{"id": 1, "stats": {"x": 1, "y": 2}},
+              {"id": 2, "stats": {"y": 2}}]
+    }
+
+
 def test_update_positional_filtered_near_conflict(monty_update, mongo_update):
     docs = [
         {"a": [{"b": 4, "c": 1}, {"b": 4, "c": 0}]}
