@@ -212,6 +212,29 @@ def test_update_positional_filtered_multi(monty_update, mongo_update):
                                    {"b": 1, "c": [{"d": 90}, {"d": 1085}]}]}
 
 
+@pytest.mark.parametrize("initial", [{}, {"b": 2}])
+@pytest.mark.parametrize("op", ["$unset", "$set"])
+def test_update_positional_parent_conflict(monty_database, mongo_database,
+                                           initial, op):
+    # The two selectors resolve to the same element. Even a no-op assignment
+    # to b conflicts with a write below it.
+    spec = {"$set": {"a.$[].b": 2}}
+    spec.setdefault(op, {})["a.$[f].b.x"] = 1
+    filters = [{"f": {"$exists": True}}]
+
+    for db, error in [(mongo_database, mongo_write_err),
+                      (monty_database, monty_write_err)]:
+        col = db.test
+        col.delete_many({})
+        col.insert_one({"_id": 1, "a": [initial.copy()]})
+
+        with pytest.raises(error) as exc:
+            col.update_one({}, spec, array_filters=filters)
+
+        assert exc.value.code == 40
+        assert col.find_one() == {"_id": 1, "a": [initial]}
+
+
 def test_update_positional_filtered_has_conflict_1(monty_update, mongo_update):
     docs = [
         {"a": [{"b": 4, "c": 1}, {"b": 4, "c": 0}]}
