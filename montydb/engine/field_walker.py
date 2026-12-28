@@ -366,6 +366,12 @@ class FieldTreeWriter:
             msg = f"Cannot apply array updates to non-array element {str(node)}: {node.value}"
             raise FieldWriteError(msg, code=2)
 
+        # Overlapping selectors may have staged a child on only some of
+        # the selected parents. Resolve ordinary fields per parent.
+        if not is_multi_position_operator(field) and field in node:
+            self.trace.add(field)
+            return [node[field]]
+
         if isinstance(node.value, self.map_cls):
 
             result.append(self.write_map(node, field))
@@ -404,30 +410,21 @@ class FieldTreeWriter:
 
         if is_multi_position_operator(field):
             identifier = parse_identifier(field)
-            if identifier:
-                # filter
-                filter = self.filters[identifier]
-                for i, elem in enumerate(doc):
-                    if filter({identifier: elem}):
-                        field = str(i)
+            # Different selectors can resolve to the same index. Stage all
+            # writes for that element on one child so extract sees every field.
+            existing = {str(child): child for child in node}
+            for i, elem in enumerate(doc):
+                if identifier and not self.filters[identifier]({identifier: elem}):
+                    continue
 
-                        self.trace.add(field)
-                        new_nodes.append(
-                            node.spawn(
-                                elem, field, located=True, exists=True, in_array=True
-                            )
-                        )
-            else:
-                # all
-                for i, elem in enumerate(doc):
-                    field = str(i)
-
-                    self.trace.add(field)
-                    new_nodes.append(
-                        node.spawn(
-                            elem, field, located=True, exists=True, in_array=True
-                        )
+                index = str(i)
+                self.trace.add(index)
+                child = existing.get(index)
+                if child is None:
+                    child = node.spawn(
+                        elem, index, located=True, exists=True, in_array=True
                     )
+                new_nodes.append(child)
         else:
             try:
                 val = doc[int(field)]
@@ -485,6 +482,8 @@ class FieldTree:
         self.root.children = list()
         self.handler = None
         self.changes = list()
+        # A write can conflict with another path even if its value is unchanged.
+        self._targets = set()
         self.restart()
 
     def restart(self):
@@ -495,7 +494,10 @@ class FieldTree:
 
         for field in fields:
 
-            if not is_multi_position_operator(field):
+            if (
+                isinstance(self.handler, FieldTreeReader)
+                and not is_multi_position_operator(field)
+            ):
                 # Reuse previous spawned nodes
                 old_picked = []
                 for node in [child for node in self.picked for child in node]:
@@ -512,6 +514,14 @@ class FieldTree:
             for node in self.picked:
                 if node not in self.previous:
                     continue
+
+                # Reject a write below an earlier target before the writer
+                # can skip an $unset or reject traversal through a scalar.
+                if (
+                    isinstance(self.handler, FieldTreeWriter)
+                    and node.full_path in self._targets
+                ):
+                    self._raise_conflict(f"{node.full_path}.{field}", node.full_path)
 
                 new_picked += self.handler.operate(node, field)
 
@@ -530,6 +540,14 @@ class FieldTree:
         self.grow(fields)
         return self.picked
 
+    @staticmethod
+    def _raise_conflict(update, changed):
+        msg = (
+            f"Updating the path {update!r} would create a conflict "
+            f"at {changed!r}"
+        )
+        raise FieldWriteError(msg, code=40)
+
     def stage(self, value, evaluator=None):
         """Internal method, for staging the changes"""
         evaluator = evaluator or (lambda _, val: val)
@@ -538,13 +556,9 @@ class FieldTree:
 
         for node in staging:
             update = node.full_path
-            for changed in self.changes:
-                if is_conflict(update, changed):
-                    msg = (
-                        f"Updating the path {update!r} would create a conflict "
-                        f"at {changed!r}"
-                    )
-                    raise FieldWriteError(msg, code=40)
+            for target in self._targets:
+                if is_conflict(update, target):
+                    self._raise_conflict(update, target)
 
             new_value = evaluator(node, value)
 
@@ -553,6 +567,7 @@ class FieldTree:
                 node.value = new_value
                 updates.append(update)
 
+        self._targets.update(node.full_path for node in staging)
         self.changes += updates
 
     def fields_positioning(self, fieldwalker, array_filters=None):

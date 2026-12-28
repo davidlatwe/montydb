@@ -148,6 +148,36 @@ def test_update_positional_filtered_err_7(monty_update, mongo_update):
     # assert mongo_err.value.code == monty_err.value.code
 
 
+@pytest.mark.parametrize("selector", ["$[e]", "$[]"])
+def test_update_positional_siblings(monty_update, mongo_update, selector):
+    # Both writes must be applied to each selected element (#100).
+    docs = [{"a": [{"id": 1, "level": 5, "slots": [2]},
+                   {"id": 2, "level": 6, "slots": []}]}]
+    spec = {"$set": {f"a.{selector}.level": 10},
+            "$push": {f"a.{selector}.slots": {"$each": [1], "$position": 0}}}
+    filters = [{"e.id": 1}] if selector == "$[e]" else None
+
+    monty_c = monty_update(docs, spec, array_filters=filters)
+    mongo_c = mongo_update(docs, spec, array_filters=filters)
+
+    assert next(monty_c) == next(mongo_c)
+
+
+def test_update_positional_overlapping_filters(monty_update, mongo_update):
+    # Only the first element has a staged "stats" node before the second write.
+    docs = [{"a": [{"id": 1}, {"id": 2}]}]
+    spec = {"$set": {"a.$[e].stats.x": 1, "a.$[f].stats.y": 2}}
+    filters = [{"e.id": 1}, {"f.id": {"$gt": 0}}]
+
+    monty_c = monty_update(docs, spec, array_filters=filters)
+    mongo_c = mongo_update(docs, spec, array_filters=filters)
+
+    assert next(monty_c) == next(mongo_c) == {
+        "a": [{"id": 1, "stats": {"x": 1, "y": 2}},
+              {"id": 2, "stats": {"y": 2}}]
+    }
+
+
 def test_update_positional_filtered_near_conflict(monty_update, mongo_update):
     docs = [
         {"a": [{"b": 4, "c": 1}, {"b": 4, "c": 0}]}
@@ -180,6 +210,29 @@ def test_update_positional_filtered_multi(monty_update, mongo_update):
     monty_c.rewind()
     assert next(monty_c) == {"a": [{"b": 0, "c": [{"d": 80}, {"d": 95}]},
                                    {"b": 1, "c": [{"d": 90}, {"d": 1085}]}]}
+
+
+@pytest.mark.parametrize("initial", [{}, {"b": 2}])
+@pytest.mark.parametrize("op", ["$unset", "$set"])
+def test_update_positional_parent_conflict(monty_database, mongo_database,
+                                           initial, op):
+    # The two selectors resolve to the same element. Even a no-op assignment
+    # to b conflicts with a write below it.
+    spec = {"$set": {"a.$[].b": 2}}
+    spec.setdefault(op, {})["a.$[f].b.x"] = 1
+    filters = [{"f": {"$exists": True}}]
+
+    for db, error in [(mongo_database, mongo_write_err),
+                      (monty_database, monty_write_err)]:
+        col = db.test
+        col.delete_many({})
+        col.insert_one({"_id": 1, "a": [initial.copy()]})
+
+        with pytest.raises(error) as exc:
+            col.update_one({}, spec, array_filters=filters)
+
+        assert exc.value.code == 40
+        assert col.find_one() == {"_id": 1, "a": [initial]}
 
 
 def test_update_positional_filtered_has_conflict_1(monty_update, mongo_update):
