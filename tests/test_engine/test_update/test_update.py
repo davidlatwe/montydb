@@ -305,6 +305,19 @@ def test_update_id6(monty_update, mongo_update):
     assert mongo_err.value.code == monty_err.value.code
 
 
+def test_upsert_with_id_and_invalid_increment(monty_update, mongo_update):
+    spec = {"$set": {"_id": 5}, "$inc": {"x": 1}}
+    find = {"x": "text"}
+
+    with pytest.raises(mongo_write_err) as mongo_err:
+        mongo_update([], spec, find, upsert=True)
+
+    with pytest.raises(monty_write_err) as monty_err:
+        monty_update([], spec, find, upsert=True)
+
+    assert monty_err.value.code == mongo_err.value.code == 14
+
+
 def test_update_positional(monty_update, mongo_update):
     docs = [
         {"a": [{"b": 3, "c": 1}, {"b": 4, "c": 0}]}
