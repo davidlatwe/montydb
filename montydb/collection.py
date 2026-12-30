@@ -29,7 +29,6 @@ from .storage import StorageDuplicateKeyError
 from .errors import (
     DuplicateKeyError,
     BulkWriteError,
-    WriteError,
 )
 
 from .results import (
@@ -281,24 +280,11 @@ class MontyCollection(BaseObject):
                 return doc
 
         document = _remove_dollar_key(deepcopy(query_spec))
-        if "_id" not in document:
-            document["_id"] = bson.ObjectId()
-        raw_result["upserted"] = document["_id"]
-        raw_result["n"] = 1
-
         fieldwalker = FieldWalker(document)
         updator(fieldwalker, do_insert=True)
-        self._storage.write_one(self, fieldwalker.doc)
-
-    def _no_id_update(self, updator, filter=None):
-        id_operator = updator.operations.get("_id")
-        doc_id = (filter or {}).get("_id")
-        if id_operator and id_operator._keep() != doc_id:
-            msg = (
-                "Performing an update on the path '_id' would "
-                "modify the immutable field '_id'"
-            )
-            raise WriteError(msg, code=66)
+        # Generate an _id only if neither the query nor the update supplied one.
+        raw_result["upserted"] = self.insert_one(fieldwalker.doc).inserted_id
+        raw_result["n"] = 1
 
     def update_one(
         self,
@@ -321,15 +307,12 @@ class MontyCollection(BaseObject):
 
         raw_result = {"n": 0, "nModified": 0}
         updator = Updator(update, array_filters)
-        self._no_id_update(updator, filter)
         try:
             fw = next(self._internal_scan_query(filter))
         except StopIteration:
             if upsert:
                 self._internal_upsert(filter, updator, raw_result)
         else:
-            self._no_id_update(updator)
-
             raw_result["n"] = 1
             if updator(fw):
                 self._storage.update_one(self, fw.doc)
@@ -359,15 +342,12 @@ class MontyCollection(BaseObject):
         raw_result = {"n": 0, "nModified": 0}
         updator = Updator(update, array_filters)
         scanner = self._internal_scan_query(filter)
-        self._no_id_update(updator, filter)
         try:
             next(scanner)
         except StopIteration:
             if upsert:
                 self._internal_upsert(filter, updator, raw_result)
         else:
-            self._no_id_update(updator)
-
             @on_err_close(scanner)
             def update_docs():
                 n, m = 0, 0
@@ -462,7 +442,6 @@ class MontyCollection(BaseObject):
             pass
 
         updator = Updator(update, array_filters)
-        self._no_id_update(updator, filter)
 
         # find the document to modify
         cursor = MontyCursor(self, filter=filter, sort=sort, limit=1, **kwargs)
@@ -486,19 +465,15 @@ class MontyCollection(BaseObject):
                 # Recreating the document from doc_to_update may be complicated
                 # as it also needs to consider filtering fields that are added
                 # during the upsert.
-                upserted_id = raw_result.get("upserted")
-                if upserted_id:
-                    return self.find_one(
-                        {"_id": upserted_id},
-                        projection=projection
-                    )
+                return self.find_one(
+                    {"_id": raw_result["upserted"]},
+                    projection=projection
+                )
 
             return None
         else:
             fw = FieldWalker(doc_to_update)
 
-            # if not an upsert, validate that the _id is not modified.
-            self._no_id_update(updator)
             if updator(fw):
                 self._storage.update_one(self, fw.doc)
 

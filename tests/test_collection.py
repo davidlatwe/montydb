@@ -191,6 +191,37 @@ def test_collection_count_documents(monty_collection, mongo_collection):
     assert monty_res == mongo_res
 
 
+@pytest.mark.parametrize("method", ["update_one", "update_many"])
+def test_upsert_with_explicit_id(monty_collection, mongo_collection, method):
+    for collection in (monty_collection, mongo_collection):
+        result = getattr(collection, method)({"x": 1}, {"$set": {"_id": 5}}, upsert=True)
+
+        assert result.upserted_id == 5
+        assert result.matched_count == 0
+        assert collection.find_one() == {"_id": 5, "x": 1}
+
+
+def test_upsert_set_on_insert_id(monty_collection, mongo_collection):
+    for collection in (monty_collection, mongo_collection):
+        query = {"x": 1}
+        first = collection.update_one(query, {"$setOnInsert": {"_id": 5}}, upsert=True)
+        second = collection.update_one(query, {"$setOnInsert": {"_id": 6}}, upsert=True)
+
+        assert first.upserted_id == 5
+        assert second.matched_count == 1
+        assert second.modified_count == 0
+        assert collection.find_one(query) == {"_id": 5, "x": 1}
+
+
+def test_find_one_and_update_upsert_zero_id(monty_collection, mongo_collection):
+    for collection in (monty_collection, mongo_collection):
+        result = collection.find_one_and_update(
+            {"x": 1}, {"$set": {"_id": 0}}, upsert=True, return_document=ReturnDocument.AFTER
+        )
+
+        assert result == {"_id": 0, "x": 1}
+
+
 def test_find_one_and_update_basic(monty_collection, mongo_collection):
     doc = {"_id": 1, "a": 10}
     monty_collection.insert_one(doc.copy())

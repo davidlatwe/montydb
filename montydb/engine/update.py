@@ -84,6 +84,16 @@ class Updator:
             for operator in self.operations.values():
                 operator(fieldwalker)
 
+            # An upsert can supply an _id unless the query already fixed it.
+            if "_id" in fieldwalker.doc and any(
+                is_conflict(path, "_id") for path in fieldwalker.tree.changes
+            ):
+                msg = (
+                    "Performing an update on the path '_id' would "
+                    "modify the immutable field '_id'"
+                )
+                raise WriteError(msg, code=66)
+
             return fieldwalker.commit()
 
     @property
@@ -193,7 +203,7 @@ def parse_inc(field, value, array_filters):
         def evaluator(node, inc_val):
             old_val = node.value
             if node.exists and not is_numeric_type(old_val):
-                _id = fieldwalker.doc["_id"]
+                _id = fieldwalker.doc.get("_id")
                 value_type = type(old_val).__name__
                 msg = (
                     "Cannot apply $inc to a value of non-numeric type. "
@@ -266,7 +276,7 @@ def parse_mul(field, value, array_filters):
         def evaluator(node, mul_val):
             old_val = node.value
             if node.exists and not is_numeric_type(old_val):
-                _id = fieldwalker.doc["_id"]
+                _id = fieldwalker.doc.get("_id")
                 value_type = type(old_val).__name__
                 msg = (
                     "Cannot apply $mul to a value of non-numeric type. "
@@ -333,7 +343,7 @@ def parse_rename(field, new_field, array_filters):
 
         array_member = _get_array_member(fieldvalues)
         if array_member is not None:
-            _id = probe.doc["_id"]
+            _id = probe.doc.get("_id")
             array_field = str(array_member.parent)
             msg = (
                 "The source field cannot be an array element, "
@@ -347,7 +357,7 @@ def parse_rename(field, new_field, array_filters):
 
         array_member = _get_array_member(fieldvalues)
         if array_member is not None:
-            _id = probe.doc["_id"]
+            _id = probe.doc.get("_id")
             array_field = str(array_member.parent)
             msg = (
                 "The destination field cannot be an array element, "
@@ -545,7 +555,7 @@ def parse_push(field, value_or_each, array_filters):
             old_val = node.value
             if node.exists and not isinstance(old_val, list):
                 value_type = type(old_val).__name__
-                _id = fieldwalker.doc["_id"]
+                _id = fieldwalker.doc.get("_id")
                 msg = (
                     f"The field {str(node)!r} must be an array but is of type "
                     f"{value_type} in document {{_id: {_id}}}"
